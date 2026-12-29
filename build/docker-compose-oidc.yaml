@@ -1,0 +1,95 @@
+# Merge after docker-compose-no-build.yaml. Only the OIDC proxy publishes a port.
+services:
+  frontend:
+    platform: linux/amd64
+    image: target/strelka-frontend@sha256:a10d2ccac9116732b46387f648ea8f5b8b2cc21f9cb141f58ea9139336982c34
+    ports: !reset []
+  backend:
+    platform: linux/amd64
+    image: target/strelka-backend@sha256:6118991d58b44f6b6f8f4cab13174d4ba5797627bb8655f7d7f76a817a1ad498
+  manager:
+    platform: linux/amd64
+    image: target/strelka-manager@sha256:8aa409b8bcd5ffcb9141edda9f80a7c1dba677ffde7eaca807d6896b1eb92edd
+  coordinator:
+    image: &redis redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  gatekeeper:
+    image: *redis
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0@sha256:ab6f1a1f0fb49ea08bcd19f6b84f6081d0d44b364b6de148e1798eb5816bacac
+    ports: !reset []
+  postgresdb:
+    image: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
+    environment:
+      POSTGRES_PASSWORD: ${STRELKA_DB_PASSWORD:?}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "strelka_ui"]
+      interval: 5s
+      retries: 30
+  ui:
+    platform: linux/amd64
+    image: target/strelka-ui@sha256:1a55e7c25cc921f477f0242259c327fd2f2a58a1115be86ed2bb4ad5078635bd
+    ports: !reset []
+    networks: !reset []
+    network_mode: service:web
+    volumes:
+      - ./oidc_ui.py:/app/oidc_ui.py:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cd /app/strelka_ui
+        /app/.venv/bin/flask --app strelka_ui.__main__:create_app db upgrade
+        exec /app/.venv/bin/python /app/oidc_ui.py
+    environment:
+      STRELKA_HOSTNAME: ${STRELKA_HOST:?}
+      DATABASE_PASSWORD: ${STRELKA_DB_PASSWORD:?}
+    depends_on:
+      postgresdb:
+        condition: service_healthy
+  # Keep the shared loopback interface alive when either process restarts.
+  web:
+    image: registry.k8s.io/pause:3.10.1@sha256:278fb9dbcca9518083ad1e11276933a2e96f23de604a3a08cc3c80002767d24c
+    restart: unless-stopped
+    networks: [net, public]
+    ports: ["${STRELKA_BIND:?}:8443:8443"]
+  proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    restart: unless-stopped
+    user: "65532:65532"
+    network_mode: service:web
+    volumes:
+      - "${STRELKA_TLS_DIR:?}:/tls:ro"
+    environment:
+      OAUTH2_PROXY_CLIENT_ID: ${STRELKA_CLIENT_ID:?}
+      OAUTH2_PROXY_CLIENT_SECRET: ${STRELKA_CLIENT_SECRET:?}
+      OAUTH2_PROXY_COOKIE_SECRET: ${STRELKA_COOKIE_SECRET:?}
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${STRELKA_ISSUER:?}
+      OAUTH2_PROXY_REDIRECT_URL: https://${STRELKA_HOST:?}/oauth2/callback
+    command:
+      - --provider=oidc
+      - --scope=openid profile email
+      - --email-domain=*
+      - --code-challenge-method=S256
+      - --insecure-oidc-skip-nonce=false
+      - --skip-provider-button
+      - --cookie-name=__Host-strelka
+      - --cookie-secure
+      - --cookie-httponly
+      - --cookie-samesite=lax
+      - --cookie-expire=1h
+      - --session-cookie-minimal
+      - --pass-basic-auth=false
+      - --pass-user-headers=true
+      - --api-route=^/api/
+      - --request-logging=false
+      - --https-address=:8443
+      - --tls-cert-file=/tls/certificate.pem
+      - --tls-key-file=/tls/private.key
+      - --upstream=http://127.0.0.1:8080/
+networks:
+  net:
+    internal: true
+  public:
+volumes:
+  database:

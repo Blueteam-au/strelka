@@ -23,6 +23,8 @@ Strelka is a modular data scanning platform, allowing users or systems to submit
 
 ![Strelka Features](./misc/assets/strelka_features.png)
 
+For web single sign-on, use the [OIDC deployment](build/OIDC.md).
+
 ## Quickstart
 
 Running a file through Strelka is simple. In this section, Strelka capabilities of extraction and analysis are demonstrated for a one-off analysis.
